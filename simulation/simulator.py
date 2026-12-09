@@ -51,6 +51,12 @@ class Simulator:
         self.hazard_triggered = False
         self.active_hazards: list[HazardZone] = []
 
+    def _target_dp_id(self, target: tuple[float, float]) -> str:
+        for dp in self.world.demand_points:
+            if (dp.lat, dp.lon) == target:
+                return dp.id
+        return "unknown"
+
     def _publish(self, stream: str, payload: dict[str, Any]) -> None:
         if self.event_bus is not None:
             self.event_bus.publish(stream, payload)
@@ -92,6 +98,15 @@ class Simulator:
             vehicle.lon = new_lon
             if arrived:
                 vehicle.status = "idle"
+                self._publish(
+                    "delivery.completed",
+                    {
+                        "vehicle_id": vehicle.id,
+                        "demand_point_id": self._target_dp_id(target),
+                        "quantities": dict(vehicle.load),
+                        "elapsed_s": round(elapsed, 2),
+                    },
+                )
 
             moved_vehicles.append(vehicle)
             self._publish(

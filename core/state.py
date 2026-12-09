@@ -26,6 +26,14 @@ class WorldState:
         }
         self.hazards: dict[str, HazardZone] = {h.id: h for h in (hazards or [])}
         self.active_routes: dict[str, VehicleRoute] = dict(active_routes or {})
+        self.initial_needs: dict[str, dict[str, float]] = {
+            dp.id: dict(dp.needs) for dp in (demand_points or [])
+        }
+        self.delivered_per_dp: dict[str, dict[str, float]] = {
+            dp.id: {} for dp in (demand_points or [])
+        }
+        self.dispatch_times: dict[str, float] = {}
+        self.delivery_times_min: list[float] = []
 
     def apply_hazard_updated(self, payload: dict[str, Any]) -> HazardZone:
         hazard = HazardZone.model_validate(payload)
@@ -44,6 +52,35 @@ class WorldState:
         route = VehicleRoute.model_validate(payload["route"])
         self.active_routes[route.vehicle_id] = route
         return route
+
+    def apply_delivery_completed(self, payload: dict[str, Any]) -> dict[str, float]:
+        vid = str(payload["vehicle_id"])
+        dp_id = str(payload["demand_point_id"])
+        requested: dict[str, float] = payload.get("quantities", {})
+        delivered: dict[str, float] = {}
+
+        vehicle = self.vehicles.get(vid)
+        dp = self.demand_points.get(dp_id)
+
+        for item, qty in requested.items():
+            carry = vehicle.load.get(item, 0.0) if vehicle is not None else float(qty)
+            actual = min(carry, float(qty))
+            if actual <= 0:
+                continue
+            delivered[item] = actual
+            if vehicle is not None:
+                vehicle.load[item] = max(0.0, carry - actual)
+            if dp is not None:
+                dp.needs[item] = max(0.0, dp.needs.get(item, 0.0) - actual)
+            self.delivered_per_dp.setdefault(dp_id, {})
+            self.delivered_per_dp[dp_id][item] = (
+                self.delivered_per_dp[dp_id].get(item, 0.0) + actual
+            )
+
+        elapsed_s = float(payload.get("elapsed_s", 0.0))
+        dispatch_s = self.dispatch_times.get(vid, 0.0)
+        self.delivery_times_min.append(max(0.1, round((elapsed_s - dispatch_s) / 60.0, 2)))
+        return delivered
 
     async def _listen_hazards(self, event_bus: EventBus) -> None:
         async for payload in event_bus.subscribe("hazard.updated"):
