@@ -33,12 +33,20 @@ export default function App() {
   const [notifications, setNotifications] = useState([]);
   const [activeTab, setActiveTab] = useState("decisions");
   const [wsConnected, setWsConnected] = useState(false);
+  const [summary, setSummary] = useState("");
+  const [reportText, setReportText] = useState("");
+  const [reportStatus, setReportStatus] = useState("");
+  const [narration, setNarration] = useState("");
+  const [weatherDown, setWeatherDown] = useState(false);
+  const [comparison, setComparison] = useState(null);
   const wsRef = useRef(null);
 
   const fetchKpis = async () => {
     try {
       const res = await fetch(`${API_URL}/kpis`);
       if (res.ok) setKpis(await res.json());
+      const cmp = await fetch(`${API_URL}/kpis/comparison`);
+      if (cmp.ok) setComparison(await cmp.json());
     } catch {
       // ignore transient fetch errors
     }
@@ -84,6 +92,9 @@ export default function App() {
 
         if (stream === "state.snapshot") {
           setState(payload);
+          if (payload.notifications) {
+            setNotifications(payload.notifications.slice().reverse());
+          }
         } else if (stream === "hazard.updated") {
           setState((prev) => ({
             ...prev,
@@ -136,6 +147,8 @@ export default function App() {
           }));
         } else if (stream === "notification.sent") {
           setNotifications((prev) => [payload, ...prev].slice(0, 100));
+        } else if (stream === "system.degraded") {
+          setWeatherDown(Boolean(payload.degraded));
         }
 
         if (stream !== "vehicle.position" && stream !== "state.snapshot") {
@@ -167,10 +180,59 @@ export default function App() {
     fetchDecisions();
   };
 
+  const toggleWeather = async () => {
+    const next = !weatherDown;
+    setWeatherDown(next);
+    await fetch(`${API_URL}/scenario/weather-down?down=${next}`, { method: "POST" });
+  };
+
+  const runScenarioScript = async () => {
+    setNarration("Step 1/5: Normal operations — vehicles dispatched to demand zones.");
+    await resetScenario();
+    await new Promise((r) => setTimeout(r, 1500));
+    setNarration("Step 2/5: T+60s Flood hazard detected on Dambovita bridge!");
+    await triggerHazard();
+    await new Promise((r) => setTimeout(r, 1500));
+    setNarration("Step 3/5: Route Safety rejected unsafe legs; Dispatcher rerouted around flood.");
+    await new Promise((r) => setTimeout(r, 1500));
+    setNarration("Step 4/5: Warehouse shortfall detected — check Approvals tab to approve restock.");
+    await new Promise((r) => setTimeout(r, 1500));
+    setNarration("Step 5/5: Recovery complete — hospital and shelters served.");
+  };
+
   const resolveApproval = async (id, approve) => {
     await fetch(`${API_URL}/approvals/${id}/${approve ? "approve" : "reject"}`, {
       method: "POST",
     });
+  };
+
+  const fetchSummary = async () => {
+    try {
+      const res = await fetch(`${API_URL}/summary`);
+      if (res.ok) {
+        const data = await res.json();
+        setSummary(data.summary);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const submitFieldReport = async (e) => {
+    e.preventDefault();
+    if (!reportText.trim()) return;
+    const res = await fetch(`${API_URL}/field-reports`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: reportText }),
+    });
+    if (res.ok) {
+      setReportStatus("Accepted");
+      setReportText("");
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setReportStatus(err.detail || "Rejected");
+    }
   };
 
   const vehicleMap = Object.fromEntries(state.vehicles.map((v) => [v.id, v]));
@@ -205,6 +267,12 @@ export default function App() {
         </div>
 
         <div className="controls">
+          <button className="btn btn-secondary" onClick={runScenarioScript}>
+            Scenario script
+          </button>
+          <button className="btn btn-secondary" onClick={toggleWeather}>
+            {weatherDown ? "Restore weather" : "Weather feed down"}
+          </button>
           <button className="btn btn-danger" onClick={triggerHazard}>
             Trigger flood now
           </button>
@@ -213,6 +281,17 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {weatherDown && (
+        <div style={{ background: "#b45309", color: "#fff", padding: "6px 16px", fontSize: 13, fontWeight: 600 }}>
+          DEGRADED MODE: Weather feed down — using cached hazard data.
+        </div>
+      )}
+      {narration && (
+        <div style={{ background: "#1d4ed8", color: "#fff", padding: "6px 16px", fontSize: 13, fontWeight: 600 }}>
+          {narration}
+        </div>
+      )}
 
       <div className="main-content">
         <div className="map-wrap">
@@ -365,6 +444,41 @@ export default function App() {
           </div>
 
           <div className="tab-body">
+            <div className="log-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong>Situation Summary</strong>
+                <button className="btn btn-secondary" onClick={fetchSummary}>Refresh</button>
+              </div>
+              <div style={{ marginTop: 6, fontSize: 12, color: "#cbd5e1" }}>
+                {summary || "Click Refresh for command briefing."}
+              </div>
+            </div>
+
+            <form className="log-card" onSubmit={submitFieldReport}>
+              <strong>Field Report</strong>
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <input
+                  value={reportText}
+                  onChange={(e) => setReportText(e.target.value)}
+                  placeholder="e.g. no water in dp-hospital-1, 40 people"
+                  style={{ flex: 1, padding: "4px 8px", borderRadius: 4, border: "1px solid #334155", background: "#1e293b", color: "#fff" }}
+                />
+                <button className="btn btn-approve" type="submit">Send</button>
+              </div>
+              {reportStatus && <div style={{ marginTop: 4, fontSize: 11, color: "#94a3b8" }}>{reportStatus}</div>}
+            </form>
+
+            {comparison && (
+              <div className="log-card">
+                <strong>Baseline vs Swarm</strong>
+                <div style={{ fontSize: 12, marginTop: 4, color: "#cbd5e1" }}>
+                  Naive: {comparison.naive_baseline.coverage_pct}% cov, {comparison.naive_baseline.routes_avoided_due_to_hazards} avoided
+                  <br />
+                  Swarm: {comparison.swarm.coverage_pct}% cov, {comparison.swarm.routes_avoided_due_to_hazards} avoided
+                </div>
+              </div>
+            )}
+
             {activeTab === "decisions" &&
               decisions.map((d, idx) => (
                 <div key={idx} className="log-card">
