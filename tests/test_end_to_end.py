@@ -199,3 +199,80 @@ async def test_enclosed_stop_is_marked_unserviceable() -> None:
     assert unserviceable_events[0]["route_id"] == "veh-1"
     assert "No safe route or detour exists" in unserviceable_events[0]["reason"]
 
+
+@pytest.mark.parametrize("seed", [1, 7, 42])
+@pytest.mark.asyncio
+async def test_dispatcher_invariant_across_seeds(seed: int) -> None:
+    from simulation.seed import create_seed_world
+
+    bus = InMemoryEventBus()
+    log = DecisionLog()
+    world = create_seed_world(seed=seed)
+    state = WorldState(
+        warehouses=world.warehouses,
+        vehicles=world.vehicles,
+        demand_points=world.demand_points,
+    )
+    dispatcher = DispatcherAgent(state=state, event_bus=bus, decision_log=log)
+
+    unserviceable: list[dict] = []
+
+    async def collect() -> None:
+        async for payload in bus.subscribe("route.unserviceable"):
+            unserviceable.append(payload)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+
+    routes = dispatcher.plan_and_publish("startup")
+    await asyncio.sleep(0.02)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    assigned = {s.demand_point_id for r in routes.values() for s in r.stops}
+    reported = {u["demand_point_id"] for u in unserviceable if "demand_point_id" in u}
+    for dp in world.demand_points:
+        if sum(dp.needs.values()) > 0:
+            assert dp.id in assigned or dp.id in reported
+
+
+@pytest.mark.asyncio
+async def test_zero_stock_reports_unserviceable_and_triggers_procurement() -> None:
+    from agents.procurement import ProcurementAgent
+
+    bus = InMemoryEventBus()
+    log = DecisionLog()
+    warehouses = [Warehouse(id="wh-1", lat=44.43, lon=26.10, stock={"water": 0.0})]
+    vehicles = [Vehicle(id="veh-1", lat=44.43, lon=26.08, capacity_kg=1000.0)]
+    demand_points = [
+        DemandPoint(id="dp-hospital-1", lat=44.435, lon=26.09, needs={"water": 300.0}, priority=5)
+    ]
+
+    state = WorldState(warehouses=warehouses, vehicles=vehicles, demand_points=demand_points)
+    dispatcher = DispatcherAgent(state=state, event_bus=bus, decision_log=log)
+    procurement = ProcurementAgent(state=state, event_bus=bus, decision_log=log, approval_threshold_usd=10_000.0)
+
+    unserviceable: list[dict] = []
+    approvals: list[dict] = []
+
+    async def collect(stream: str, target: list[dict]) -> None:
+        async for payload in bus.subscribe(stream):
+            target.append(payload)
+
+    tasks = [
+        asyncio.create_task(procurement.run()),
+        asyncio.create_task(collect("route.unserviceable", unserviceable)),
+        asyncio.create_task(collect("approval.requested", approvals)),
+    ]
+    await asyncio.sleep(0.01)
+
+    dispatcher.plan_and_publish("startup")
+    await asyncio.sleep(0.05)
+
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert any(u.get("demand_point_id") == "dp-hospital-1" and "no stock" in u.get("reason", "") for u in unserviceable)
+    assert len(approvals) == 1
+

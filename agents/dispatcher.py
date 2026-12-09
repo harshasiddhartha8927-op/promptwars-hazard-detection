@@ -49,11 +49,89 @@ class DispatcherAgent:
                 return True
         return False
 
+    def _has_stock_for(self, needs: dict[str, float]) -> bool:
+        if not self.state.warehouses:
+            return False
+        total_stock: dict[str, float] = {}
+        for wh in self.state.warehouses.values():
+            for item, qty in wh.stock.items():
+                total_stock[item] = total_stock.get(item, 0.0) + qty
+        for item, needed in needs.items():
+            if needed > 0 and total_stock.get(item, 0.0) <= 0.0:
+                return False
+        return True
+
+    def _emit_unserviceable_for_dropped(
+        self,
+        routes: dict[str, VehicleRoute],
+        serviceable_dps: list[Any],
+        no_stock_dps: list[Any],
+    ) -> None:
+        assigned_ids = {
+            stop.demand_point_id
+            for route in routes.values()
+            for stop in route.stops
+        }
+        max_cap = max(
+            (v.capacity_kg for v in self.state.vehicles.values() if v.status != "broken"),
+            default=0.0,
+        )
+
+        for dp in no_stock_dps:
+            reason = f"no stock available for {dp.id} ({dp.needs})"
+            self.decision_log.log(
+                agent="dispatcher",
+                inputs={"demand_point_id": dp.id},
+                output={"event": "route.unserviceable", "reason": reason},
+                reasoning=reason,
+            )
+            self.event_bus.publish(
+                "route.unserviceable",
+                {"route_id": dp.id, "demand_point_id": dp.id, "reason": reason},
+            )
+            for item, needed in dp.needs.items():
+                if needed > 0:
+                    self.event_bus.publish(
+                        "inventory.low",
+                        {
+                            "warehouse_id": next(iter(self.state.warehouses), "wh-1"),
+                            "item": item,
+                            "remaining": 0.0,
+                            "threshold": needed,
+                            "shortfall": needed,
+                        },
+                    )
+
+        for dp in serviceable_dps:
+            if dp.id in assigned_ids:
+                continue
+            need_kg = sum(dp.needs.values())
+            if need_kg > max_cap:
+                reason = f"no capacity: {dp.id} needs {need_kg}kg > max vehicle {max_cap}kg"
+            else:
+                reason = f"no safe path or insufficient fleet capacity for {dp.id}"
+            self.decision_log.log(
+                agent="dispatcher",
+                inputs={"demand_point_id": dp.id},
+                output={"event": "route.unserviceable", "reason": reason},
+                reasoning=reason,
+            )
+            self.event_bus.publish(
+                "route.unserviceable",
+                {"route_id": dp.id, "demand_point_id": dp.id, "reason": reason},
+            )
+
     def plan_and_publish(self, trigger: str = "startup") -> dict[str, VehicleRoute]:
+        unmet_dps = [
+            dp for dp in self.state.demand_points.values() if sum(dp.needs.values()) > 0
+        ]
+        no_stock_dps = [dp for dp in unmet_dps if not self._has_stock_for(dp.needs)]
+        serviceable_dps = [dp for dp in unmet_dps if self._has_stock_for(dp.needs)]
+
         routes = plan_routes(
             warehouses=list(self.state.warehouses.values()),
             vehicles=list(self.state.vehicles.values()),
-            demand_points=list(self.state.demand_points.values()),
+            demand_points=serviceable_dps,
             hazards=list(self.state.hazards.values()),
         )
         self.state.active_routes = routes
@@ -80,6 +158,8 @@ class DispatcherAgent:
             reasoning=reasoning,
         )
 
+        self._emit_unserviceable_for_dropped(routes, serviceable_dps, no_stock_dps)
+
         for vid, route in routes.items():
             if self._route_crosses_hazards(route):
                 reason = (
@@ -103,9 +183,68 @@ class DispatcherAgent:
         if self._last_replanned_hazards == current_hazards:
             return self.state.active_routes
         self._last_replanned_hazards = current_hazards
-        return self.plan_and_publish(
-            trigger=f"route.rejected:{payload.get('route_id')}"
+
+        previous_routes = dict(self.state.active_routes)
+        unmet_dps = [
+            dp for dp in self.state.demand_points.values() if sum(dp.needs.values()) > 0
+        ]
+        no_stock_dps = [dp for dp in unmet_dps if not self._has_stock_for(dp.needs)]
+        serviceable_dps = [dp for dp in unmet_dps if self._has_stock_for(dp.needs)]
+
+        routes = plan_routes(
+            warehouses=list(self.state.warehouses.values()),
+            vehicles=list(self.state.vehicles.values()),
+            demand_points=serviceable_dps,
+            hazards=list(self.state.hazards.values()),
         )
+        self.state.active_routes = routes
+
+        self._emit_unserviceable_for_dropped(routes, serviceable_dps, no_stock_dps)
+
+        changed_vehicles: list[str] = []
+        for vid, route in routes.items():
+            prev = previous_routes.get(vid)
+            prev_sig = (
+                [(s.demand_point_id, s.waypoints) for s in prev.stops]
+                if prev is not None
+                else None
+            )
+            new_sig = [(s.demand_point_id, s.waypoints) for s in route.stops]
+            if prev_sig == new_sig:
+                continue
+
+            changed_vehicles.append(vid)
+            if self._route_crosses_hazards(route):
+                reason = (
+                    f"No safe route or detour exists for {vid} avoiding active hazards "
+                    f"{list(self.state.hazards.keys())}"
+                )
+                self.event_bus.publish(
+                    "route.unserviceable",
+                    {"route_id": vid, "vehicle_id": vid, "reason": reason},
+                )
+            else:
+                self.event_bus.publish(
+                    "route.proposed",
+                    {
+                        "route_id": vid,
+                        "route": route.model_dump(),
+                        "rerouted": True,
+                        "hazards": list(self.state.hazards.keys()),
+                    },
+                )
+
+        if changed_vehicles:
+            self.event_bus.publish(
+                "replan.summary",
+                {
+                    "changed_vehicles": changed_vehicles,
+                    "hazards": list(self.state.hazards.keys()),
+                    "reason": f"Re-planned {changed_vehicles} due to hazards {list(self.state.hazards.keys())}",
+                },
+            )
+
+        return routes
 
     async def run(self) -> None:
         await asyncio.sleep(0)
