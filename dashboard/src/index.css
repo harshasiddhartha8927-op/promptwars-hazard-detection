@@ -228,6 +228,34 @@ body {
   display: inline-block;
 }
 
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: #38bdf8;
+  color: #0f172a;
+  padding: 8px 12px;
+  font-weight: 700;
+  z-index: 2000;
+}
+
+.skip-link:focus {
+  left: 8px;
+  top: 8px;
+}
+
+:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 .legend-line {
   width: 16px;
   height: 3px;

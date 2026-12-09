@@ -24,6 +24,7 @@ class DispatcherAgent:
         self.event_bus = event_bus
         self.decision_log = decision_log
         self._last_replanned_hazards: frozenset[str] | None = None
+        self._last_published_sig: dict[str, list[tuple[str, list[tuple[float, float]]]]] | None = None
 
     def _route_crosses_hazards(self, route: VehicleRoute) -> bool:
         if not route.stops or not self.state.hazards:
@@ -134,6 +135,13 @@ class DispatcherAgent:
             demand_points=serviceable_dps,
             hazards=list(self.state.hazards.values()),
         )
+        new_sig = {
+            vid: [(s.demand_point_id, s.waypoints) for s in r.stops]
+            for vid, r in routes.items()
+        }
+        if self._last_published_sig == new_sig:
+            return routes
+        self._last_published_sig = new_sig
         self.state.active_routes = routes
 
         # Note: When there are more vehicles than demand points (e.g. 5 vehicles, 4 demand points),
@@ -197,6 +205,13 @@ class DispatcherAgent:
             demand_points=serviceable_dps,
             hazards=list(self.state.hazards.values()),
         )
+        new_sig = {
+            vid: [(s.demand_point_id, s.waypoints) for s in r.stops]
+            for vid, r in routes.items()
+        }
+        if self._last_published_sig == new_sig:
+            return routes
+        self._last_published_sig = new_sig
         self.state.active_routes = routes
 
         self._emit_unserviceable_for_dropped(routes, serviceable_dps, no_stock_dps)

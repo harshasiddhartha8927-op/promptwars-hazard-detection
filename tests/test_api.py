@@ -92,3 +92,15 @@ def test_kpis_coverage_and_delivery_cap() -> None:
         kpis_after = client.get("/kpis").json()
         assert kpis_after["coverage_pct"] > 0.0
         assert kpis_after["avg_delivery_time_min"] > 0.0
+
+
+def test_routes_avoided_after_flood() -> None:
+    with TestClient(app) as client:
+        client.post("/scenario/reset")
+        time.sleep(0.05)
+        resp = client.post("/scenario/trigger-hazard")
+        assert resp.status_code == 200
+        time.sleep(0.1)
+
+        kpis = client.get("/kpis").json()
+        assert kpis["routes_avoided_due_to_hazards"] >= 1

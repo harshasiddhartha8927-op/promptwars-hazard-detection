@@ -64,7 +64,8 @@ class WorldState:
 
         for item, qty in requested.items():
             carry = vehicle.load.get(item, 0.0) if vehicle is not None else float(qty)
-            actual = min(carry, float(qty))
+            remaining_need = dp.needs.get(item, 0.0) if dp is not None else float(qty)
+            actual = min(carry, float(qty), remaining_need)
             if actual <= 0:
                 continue
             delivered[item] = actual
@@ -80,6 +81,7 @@ class WorldState:
         elapsed_s = float(payload.get("elapsed_s", 0.0))
         dispatch_s = self.dispatch_times.get(vid, 0.0)
         self.delivery_times_min.append(max(0.1, round((elapsed_s - dispatch_s) / 60.0, 2)))
+        self.active_routes.pop(vid, None)
         return delivered
 
     async def _listen_hazards(self, event_bus: EventBus) -> None:

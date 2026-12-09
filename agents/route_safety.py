@@ -7,6 +7,7 @@ from shapely.geometry import LineString, Polygon
 
 from core.decisions import DecisionLog
 from core.event_bus import EventBus
+from core.llm import LLMClient
 from core.models import HazardZone
 from core.state import WorldState
 from optimizer.planner import VehicleRoute
@@ -20,10 +21,12 @@ class RouteSafetyAgent:
         state: WorldState,
         event_bus: EventBus,
         decision_log: DecisionLog,
+        llm: LLMClient | None = None,
     ) -> None:
         self.state = state
         self.event_bus = event_bus
         self.decision_log = decision_log
+        self.llm = llm
 
     def check_route(
         self,
@@ -99,6 +102,33 @@ class RouteSafetyAgent:
                 reasoning=reason,
             )
             self.event_bus.publish("route.rejected", output)
+            if self.llm is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(self._explain_rejection(output))
+                except RuntimeError:
+                    pass
+
+    async def _explain_rejection(self, rejected_event: dict[str, Any]) -> None:
+        prompt = (
+            f"Route: {rejected_event['route_id']}, Hazard: {rejected_event['hazard_id']}, "
+            f"Reason: {rejected_event['reason']}. "
+            "Write a 1-2 sentence plain-language explanation for the driver and command."
+        )
+        text = await self.llm.complete(
+            prompt,
+            fast=True,
+            system="Use only facts from the event. Do not invent locations or actions.",
+        )
+        explanation = text or rejected_event["reason"]
+        payload = {"route_id": rejected_event["route_id"], "explanation": explanation}
+        self.decision_log.log(
+            agent="route_safety",
+            inputs={"route_id": rejected_event["route_id"]},
+            output={"event": "route.explanation", **payload},
+            reasoning=explanation,
+        )
+        self.event_bus.publish("route.explanation", payload)
 
     def handle_hazard_updated(self, payload: dict[str, Any]) -> None:
         self.state.apply_hazard_updated(payload)

@@ -73,7 +73,7 @@ class CommsAgent:
             self._send(
                 recipient=f"destination:{dest_id}",
                 channel="sms",
-                message=f"Update for {dest_id}: vehicle {vid} is en route (ETA ~{eta_min} min).",
+                message=f"Update for {dest_id}: vehicle {vid} is en route (ETA ~{eta_min} sim min).",
             )
             return
 

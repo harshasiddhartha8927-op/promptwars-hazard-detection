@@ -4,6 +4,7 @@ import math
 from pydantic import BaseModel, Field
 from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 from shapely.geometry import LineString, Polygon
+from shapely.prepared import PreparedGeometry, prep
 
 from core.models import DemandPoint, HazardZone, Vehicle, Warehouse
 
@@ -42,32 +43,33 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
 def _leg_crosses_hazard(
     p1: tuple[float, float],
     p2: tuple[float, float],
-    hazard_polys: list[Polygon],
+    hazard_polys: list[PreparedGeometry],
 ) -> bool:
     if not hazard_polys:
         return False
     line = LineString([(p1[1], p1[0]), (p2[1], p2[0])])
-    return any(line.intersects(poly) for poly in hazard_polys)
+    return any(poly.intersects(line) for poly in hazard_polys)
 
 
 def _find_detour(
     p1: tuple[float, float],
     p2: tuple[float, float],
-    hazard_polys: list[Polygon],
+    raw_polys: list[Polygon],
+    prepared_polys: list[PreparedGeometry],
 ) -> tuple[list[tuple[float, float]], int] | None:
     """Try routing via a buffered convex-hull vertex around intersecting hazard polygons."""
-    if not _leg_crosses_hazard(p1, p2, hazard_polys):
+    if not _leg_crosses_hazard(p1, p2, prepared_polys):
         return [], _haversine_m(p1[0], p1[1], p2[0], p2[1])
 
     best_wp: tuple[float, float] | None = None
     best_dist: int | None = None
 
-    for poly in hazard_polys:
+    for poly in raw_polys:
         hull = poly.buffer(0.002).convex_hull
         for lon, lat in hull.exterior.coords:
             wp = (round(lat, 6), round(lon, 6))
-            if not _leg_crosses_hazard(p1, wp, hazard_polys) and not _leg_crosses_hazard(
-                wp, p2, hazard_polys
+            if not _leg_crosses_hazard(p1, wp, prepared_polys) and not _leg_crosses_hazard(
+                wp, p2, prepared_polys
             ):
                 dist = _haversine_m(p1[0], p1[1], wp[0], wp[1]) + _haversine_m(
                     wp[0], wp[1], p2[0], p2[1]
@@ -101,6 +103,7 @@ def plan_routes(
         for h in hazards
         if len(h.polygon) >= 3
     ]
+    prepared_polys = [prep(p) for p in hazard_polys]
 
     num_vehicles = len(active_vehicles)
     num_demands = len(demand_points)
@@ -121,7 +124,7 @@ def plan_routes(
             if i == j or i == dummy_end_node or j == dummy_end_node:
                 distance_matrix[i][j] = 0
                 continue
-            detour = _find_detour(coords[i], coords[j], hazard_polys)
+            detour = _find_detour(coords[i], coords[j], hazard_polys, prepared_polys)
             if detour is not None:
                 wps, dist = detour
                 distance_matrix[i][j] = dist

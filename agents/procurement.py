@@ -93,11 +93,21 @@ class ProcurementAgent:
             )
             self.event_bus.publish("procurement.order", order)
         else:
+            reason = f"Approval {approval_id} denied; order {order['order_id']} cancelled"
             self.decision_log.log(
                 agent="procurement",
                 inputs={"approval_id": approval_id, "approved": False},
                 output={"status": "cancelled", "order_id": order["order_id"]},
-                reasoning=f"Approval {approval_id} denied; order {order['order_id']} cancelled",
+                reasoning=reason,
+            )
+            self.event_bus.publish(
+                "shortfall.unresolved",
+                {
+                    "warehouse_id": order["warehouse_id"],
+                    "item": order["item"],
+                    "order_id": order["order_id"],
+                    "reason": reason,
+                },
             )
 
     async def _listen_inventory_low(self) -> None:

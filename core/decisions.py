@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,10 +19,10 @@ class DecisionRecord(BaseModel):
 
 
 class DecisionLog:
-    """In-memory decision log with JSON export."""
+    """Bounded in-memory decision log with JSON export."""
 
-    def __init__(self) -> None:
-        self.records: list[DecisionRecord] = []
+    def __init__(self, maxlen: int = 500) -> None:
+        self.records: deque[DecisionRecord] = deque(maxlen=maxlen)
 
     def log(
         self,

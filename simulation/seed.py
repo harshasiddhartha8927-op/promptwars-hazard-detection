@@ -92,7 +92,7 @@ def create_seed_world(seed: int = 42) -> SimulationWorld:
                 lat=lat,
                 lon=lon,
                 capacity_kg=float(rng.choice([1000, 1500, 2000])),
-                load={"water": 200.0, "food": 100.0},
+                load={"water": 200.0, "food": 100.0, "medical": 100.0},
                 status="en_route",
             )
         )

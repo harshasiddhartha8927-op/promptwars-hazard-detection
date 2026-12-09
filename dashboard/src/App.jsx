@@ -10,6 +10,8 @@ import {
 } from "react-leaflet";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const ADMIN_TOKEN = import.meta.env.VITE_ADMIN_TOKEN || "";
+const adminHeaders = ADMIN_TOKEN ? { "X-Admin-Token": ADMIN_TOKEN } : {};
 const WS_URL = API_URL.replace(/^http/, "ws") + "/ws";
 const BUCHAREST_CENTER = [44.4268, 26.1025];
 
@@ -39,6 +41,8 @@ export default function App() {
   const [narration, setNarration] = useState("");
   const [weatherDown, setWeatherDown] = useState(false);
   const [comparison, setComparison] = useState(null);
+  const [agents, setAgents] = useState([]);
+  const [showTable, setShowTable] = useState(false);
   const wsRef = useRef(null);
 
   const fetchKpis = async () => {
@@ -47,6 +51,8 @@ export default function App() {
       if (res.ok) setKpis(await res.json());
       const cmp = await fetch(`${API_URL}/kpis/comparison`);
       if (cmp.ok) setComparison(await cmp.json());
+      const ag = await fetch(`${API_URL}/agents`);
+      if (ag.ok) setAgents(await ag.json());
     } catch {
       // ignore transient fetch errors
     }
@@ -239,6 +245,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to content
+      </a>
       <header className="top-bar">
         <div className="brand">
           <span>Disaster Swarm</span>
@@ -267,6 +276,9 @@ export default function App() {
         </div>
 
         <div className="controls">
+          <button className="btn btn-secondary" onClick={() => setShowTable((s) => !s)}>
+            {showTable ? "Show map" : "Show data table"}
+          </button>
           <button className="btn btn-secondary" onClick={runScenarioScript}>
             Scenario script
           </button>
@@ -283,18 +295,43 @@ export default function App() {
       </header>
 
       {weatherDown && (
-        <div style={{ background: "#b45309", color: "#fff", padding: "6px 16px", fontSize: 13, fontWeight: 600 }}>
+        <div role="alert" style={{ background: "#b45309", color: "#fff", padding: "6px 16px", fontSize: 13, fontWeight: 600 }}>
           DEGRADED MODE: Weather feed down — using cached hazard data.
         </div>
       )}
       {narration && (
-        <div style={{ background: "#1d4ed8", color: "#fff", padding: "6px 16px", fontSize: 13, fontWeight: 600 }}>
+        <div role="status" aria-live="polite" style={{ background: "#1d4ed8", color: "#fff", padding: "6px 16px", fontSize: 13, fontWeight: 600 }}>
           {narration}
         </div>
       )}
 
-      <div className="main-content">
+      <main id="main-content" className="main-content">
         <div className="map-wrap">
+          {showTable ? (
+            <div style={{ padding: 16, overflowY: "auto", height: "100%" }}>
+              <h2>Live Operational Data Table</h2>
+              <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 8, fontSize: 13 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid #334155", textAlign: "left" }}>
+                    <th>ID</th><th>Type</th><th>Status / Priority</th><th>Position</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {state.vehicles.map((v) => (
+                    <tr key={v.id} style={{ borderBottom: "1px solid #1e293b" }}>
+                      <td>{v.id}</td><td>Vehicle</td><td>{v.status}</td><td>{v.lat.toFixed(4)}, {v.lon.toFixed(4)}</td>
+                    </tr>
+                  ))}
+                  {state.demand_points.map((dp) => (
+                    <tr key={dp.id} style={{ borderBottom: "1px solid #1e293b" }}>
+                      <td>{dp.id}</td><td>{dp.priority >= 5 ? "Hospital" : "Demand"}</td><td>P{dp.priority}</td><td>{dp.lat.toFixed(4)}, {dp.lon.toFixed(4)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+          <>
           <MapContainer
             center={BUCHAREST_CENTER}
             zoom={12}
@@ -419,10 +456,12 @@ export default function App() {
             <div className="legend-item"><span className="legend-line" style={{ background: "#f97316" }} /> Rerouted</div>
             <div className="legend-item"><span className="legend-line" style={{ borderTop: "3px dashed #ef4444" }} /> Rejected</div>
           </div>
+          </>
+          )}
         </div>
 
-        <aside className="sidebar">
-          <div className="tabs">
+        <aside className="sidebar" aria-label="Operations sidebar">
+          <div className="tabs" role="tablist" aria-label="Sidebar views">
             <button
               className={`tab ${activeTab === "decisions" ? "active" : ""}`}
               onClick={() => setActiveTab("decisions")}
@@ -440,6 +479,12 @@ export default function App() {
               onClick={() => setActiveTab("notifications")}
             >
               Comms ({notifications.length})
+            </button>
+            <button
+              className={`tab ${activeTab === "agents" ? "active" : ""}`}
+              onClick={() => setActiveTab("agents")}
+            >
+              Agents ({agents.length})
             </button>
           </div>
 
@@ -524,9 +569,20 @@ export default function App() {
                   </div>
                 </div>
               ))}
+
+            {activeTab === "agents" &&
+              agents.map((a) => (
+                <div key={a.name} className="log-card">
+                  <div className="agent-badge">{a.name} ({a.status})</div>
+                  <div style={{ fontSize: 12 }}>{a.role}</div>
+                  <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>
+                    Last: {a.last_event} | Handled: {a.messages_handled}
+                  </div>
+                </div>
+              ))}
           </div>
         </aside>
-      </div>
+      </main>
     </div>
   );
 }

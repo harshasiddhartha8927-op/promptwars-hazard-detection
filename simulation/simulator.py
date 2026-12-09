@@ -14,16 +14,20 @@ def _haversine_step(
     lon: float,
     target_lat: float,
     target_lon: float,
-    step_deg: float,
+    step_m: float,
 ) -> tuple[float, float, bool]:
-    """Move (lat, lon) toward (target_lat, target_lon) by up to step_deg."""
-    dlat = target_lat - lat
-    dlon = target_lon - lon
-    dist = math.hypot(dlat, dlon)
-    if dist <= step_deg or dist == 0.0:
+    """Move (lat, lon) toward (target_lat, target_lon) by up to step_m meters."""
+    m_per_deg_lat = 111_195.0
+    m_per_deg_lon = 111_195.0 * math.cos(math.radians(lat))
+    dlat_m = (target_lat - lat) * m_per_deg_lat
+    dlon_m = (target_lon - lon) * m_per_deg_lon
+    dist_m = math.hypot(dlat_m, dlon_m)
+    if dist_m <= step_m or dist_m == 0.0:
         return target_lat, target_lon, True
-    ratio = step_deg / dist
-    return round(lat + dlat * ratio, 6), round(lon + dlon * ratio, 6), False
+    ratio = step_m / dist_m
+    new_lat = round(lat + (dlat_m * ratio) / m_per_deg_lat, 6)
+    new_lon = round(lon + (dlon_m * ratio) / m_per_deg_lon, 6)
+    return new_lat, new_lon, False
 
 
 class Simulator:
@@ -37,7 +41,9 @@ class Simulator:
         sleep_fn: Callable[[float], None] = time.sleep,
         tick_interval: float = 2.0,
         hazard_trigger_seconds: float = 60.0,
-        step_deg: float = 0.002,
+        speed_kmh: float = 30.0,
+        sim_tick_seconds: float = 2.0,
+        step_deg: float | None = None,
     ) -> None:
         self.world = world or create_seed_world()
         self.event_bus = event_bus
@@ -45,7 +51,12 @@ class Simulator:
         self.sleep_fn = sleep_fn
         self.tick_interval = tick_interval
         self.hazard_trigger_seconds = hazard_trigger_seconds
-        self.step_deg = step_deg
+        self.speed_kmh = speed_kmh
+        self.sim_tick_seconds = sim_tick_seconds
+        if step_deg is not None:
+            self.step_m = step_deg * 111_195.0
+        else:
+            self.step_m = (speed_kmh * 1000.0 / 3600.0) * sim_tick_seconds
 
         self.start_time: float | None = None
         self.hazard_triggered = False
@@ -92,21 +103,22 @@ class Simulator:
                 continue
 
             new_lat, new_lon, arrived = _haversine_step(
-                vehicle.lat, vehicle.lon, target[0], target[1], self.step_deg
+                vehicle.lat, vehicle.lon, target[0], target[1], self.step_m
             )
             vehicle.lat = new_lat
             vehicle.lon = new_lon
             if arrived:
                 vehicle.status = "idle"
-                self._publish(
-                    "delivery.completed",
-                    {
-                        "vehicle_id": vehicle.id,
-                        "demand_point_id": self._target_dp_id(target),
-                        "quantities": dict(vehicle.load),
-                        "elapsed_s": round(elapsed, 2),
-                    },
-                )
+                if any(qty > 0 for qty in vehicle.load.values()):
+                    self._publish(
+                        "delivery.completed",
+                        {
+                            "vehicle_id": vehicle.id,
+                            "demand_point_id": self._target_dp_id(target),
+                            "quantities": dict(vehicle.load),
+                            "elapsed_s": round(elapsed, 2),
+                        },
+                    )
 
             moved_vehicles.append(vehicle)
             self._publish(
